@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS questions (day INTEGER NOT NULL, slot INTEGER NOT NULL, text TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', updated_at TEXT, PRIMARY KEY(day,slot));
