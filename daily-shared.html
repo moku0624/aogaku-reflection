@@ -11,7 +11,16 @@ $('login').onclick=async()=>{if(!(await flush()))return;token=$('pass').value;tr
 $('logout').onclick=async()=>{if(!(await flush()))return;token='';rows=[];localStorage.removeItem(key);$('pass').value='';$('app').hidden=true;status('ログアウトしました')};
 $('day').onchange=render;$('refresh').onclick=async()=>{try{if(await flush())await load()}catch(e){status(e.message)}};
 $('finish').onclick=async()=>{if(await flush())status('回答を保存しました。お疲れさまでした。')};
-for(let i=0;i<3;i++){node('label','新しい質問 '+(i+1),$('newQuestions'));node('textarea',null,$('newQuestions')).id='new'+i}
+for(let i=0;i<3;i++){
+  const p=$('newQuestions');
+  node('label','新しい質問 '+(i+1),p);
+  node('textarea',null,p).id='new'+i;
+
+  const b=node('button','質問'+(i+1)+'だけ再生成',p);
+  b.id='regen'+i;
+  b.type='button';
+  b.onclick=()=>regenerateOne(i);
+}
 $('add').onclick=async()=>{if(adminBusy||role!=='parent')return;lockAdmin(true);try{let questions=[0,1,2].map(i=>$('new'+i).value.trim());if(questions.some(q=>!q)||new Set(questions).size!==3)throw Error('異なる質問を3つ入力してください');await api({action:'add',questions});await load();$('day').value=Math.max(...rows.map(q=>q.day));render();[0,1,2].forEach(i=>$('new'+i).value='');$('analysis').hidden=true;$('aiStatus').textContent='質問を登録しました。'}catch(e){status(e.message)}finally{lockAdmin(false)}};
 $('export').onclick=async()=>{try{await load();let days=[...new Set(rows.map(q=>q.day))].map(day=>({day,questions:rows.filter(q=>q.day===day).map(q=>({id:'D'+day+'Q'+q.slot,text:q.text,answer:q.answer,updated_at:q.updated_at}))}));let u=URL.createObjectURL(new Blob([JSON.stringify({schema_version:1,kind:'aogaku_daily_reflection',days},null,2)],{type:'application/json'})),a=document.createElement('a');a.href=u;a.download='aogaku-daily.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}catch(e){status(e.message)}};
 
@@ -19,6 +28,82 @@ let adminBusy=false;
 function lockAdmin(on){adminBusy=on;for(const id of ['generate','add','deleteDay','login','logout','refresh','export'])$(id).disabled=on;}
 $('generate').onclick=async()=>{if(adminBusy||role!=='parent')return; if([0,1,2].some(i=>$('new'+i).value.trim())&&!confirm('現在の質問案を上書きして再生成しますか？'))return;lockAdmin(true);$('aiStatus').textContent='AIが質問を生成しています…';try{const x=await api({action:'generate',request:$('request').value.trim()});if(!Array.isArray(x.questions)||x.questions.length!==3||!x.questions.every(q=>typeof q==='string'))throw Error('生成結果が不正です');x.questions.forEach((q,i)=>$('new'+i).value=q);$('summary').textContent=x.summary||'';$('reasons').replaceChildren();(x.reasons||[]).forEach(r=>node('li',r,$('reasons')));$('analysis').hidden=false;$('aiStatus').textContent='生成完了。質問を確認・修正してから追加してください。まだ公開されていません。';}catch(e){$('aiStatus').textContent='生成失敗：'+e.message;}finally{lockAdmin(false);}};
 $('deleteDay').onclick=async()=>{if(adminBusy||role!=='parent')return;lockAdmin(true);try{await load();const day=Math.max(...rows.map(q=>q.day));const target=rows.filter(q=>q.day===day);if(day<=1||target.length!==3||target.some(q=>q.answer!==''||q.updated_at!=null))throw Error('削除できる最新の未回答Dayがありません');if(!confirm('Day '+day+' の未回答3問を削除しますか？ Day 1は保持されます。'))return;await api({action:'delete_day',day});await load();$('deleteStatus').textContent='Day '+day+' を削除しました。';}catch(e){$('deleteStatus').textContent=e.message;}finally{lockAdmin(false);}};
+
+const originalLockAdmin=lockAdmin;
+
+lockAdmin=function(on){
+  originalLockAdmin(on);
+  for(let i=0;i<3;i++){
+    $('regen'+i).disabled=on;
+    $('new'+i).readOnly=on;
+  }
+  $('request').readOnly=on;
+};
+
+async function regenerateOne(index){
+  if(adminBusy||role!=='parent')return;
+
+  const drafts=[0,1,2].map(i=>$('new'+i).value.trim());
+
+  if(drafts.some(q=>!q)){
+    alert('先に3問を生成または入力してください。');
+    return;
+  }
+
+  const revision=prompt(
+    '質問'+(index+1)+'をどのように変更しますか？\n希望がなければ空欄でOKを押してください。',
+    ''
+  );
+
+  if(revision===null)return;
+
+  if(revision.length>3000){
+    alert('修正希望は3000字以内で入力してください。');
+    return;
+  }
+
+  lockAdmin(true);
+  $('aiStatus').textContent=
+    '質問'+(index+1)+'を再生成しています…';
+
+  try{
+    const x=await api({
+      action:'regenerate_one',
+      index:index,
+      drafts:drafts,
+      request:$('request').value.trim(),
+      revision:revision.trim()
+    });
+
+    if(!Array.isArray(x.questions)||
+       x.questions.length!==1||
+       typeof x.questions[0]!=='string'){
+      throw Error('生成結果が不正です');
+    }
+
+    $('new'+index).value=x.questions[0];
+
+    const reasons=$('reasons');
+
+    while(reasons.children.length<3){
+      node('li','生成意図の記録なし',reasons);
+    }
+
+    reasons.children[index].textContent=
+      x.reasons?.[0]||'生成意図の記録なし';
+
+    $('analysis').hidden=false;
+
+    $('aiStatus').textContent=
+      '質問'+(index+1)+'の再生成が完了しました。残りの2問は変更していません。まだ公開されていません。';
+
+  }catch(e){
+    $('aiStatus').textContent=
+      '再生成失敗：'+e.message;
+  }finally{
+    lockAdmin(false);
+  }
+}
 
 window.addEventListener('beforeunload',e=>{if(timers.size||failed.size){e.preventDefault();e.returnValue=''}});if($('pass').value)$('login').click();
 </script></html>
